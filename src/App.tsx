@@ -1,4 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
+import LiveView from "./LiveView";
 import { configured, deviceName, supabase } from "./lib/supabase";
 
 type Page = "live" | "stats" | "loot" | "logs" | "chat" | "settings";
@@ -59,6 +60,7 @@ export default function App() {
   const [connection, setConnection] = useState("connecting");
   const [lastUpdate, setLastUpdate] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
+  const [viewMode, setViewMode] = useState<"screenshot" | "live">("screenshot");
   const viewerId = useMemo(() => crypto.randomUUID(), []);
 
   useEffect(() => {
@@ -106,7 +108,7 @@ export default function App() {
     setShot(shotRes.data || null);
     setLastUpdate(new Date().toLocaleTimeString());
     setConnection(statusRes.error ? "polling" : "online");
-    if (shotRes.data?.storage_path && livePreview && visible) {
+    if (shotRes.data?.storage_path && livePreview && visible && viewMode === "screenshot") {
       const signed = await supabase.storage.from("screenshots").createSignedUrl(shotRes.data.storage_path, 60);
       if (signed.data?.signedUrl) {
         const joiner = signed.data.signedUrl.includes("?") ? "&" : "?";
@@ -153,7 +155,7 @@ export default function App() {
       window.clearTimeout(retry);
       channels.forEach((channel) => supabase.removeChannel(channel));
     };
-  }, [sessionReady, livePreview, deviceId]);
+  }, [sessionReady, livePreview, deviceId, viewMode]);
 
   useEffect(() => {
     if (!sessionReady || !deviceId) return;
@@ -182,10 +184,10 @@ export default function App() {
   useEffect(() => {
     if (!livePreview || !deviceId) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") refresh(deviceId);
+      if (document.visibilityState === "visible" && viewMode === "screenshot") refresh(deviceId);
     }, Math.max(2, intervalSec) * 1000);
     return () => window.clearInterval(timer);
-  }, [livePreview, intervalSec, deviceId]);
+  }, [livePreview, intervalSec, deviceId, viewMode]);
 
   if (!sessionReady) {
     return (
@@ -235,25 +237,45 @@ export default function App() {
       </p>
       {page === "live" && (
         <div className="grid gap-3 lg:grid-cols-2">
-          <Panel title="LIVE SCREENSHOT">
-            {shotUrl ? (
+          <Panel title="GAME PREVIEW">
+            <div className="mb-2 flex flex-wrap gap-2">
+              <button
+                className={"rounded px-3 py-1 text-sm " + (viewMode === "screenshot" ? "bg-cyan-800" : "bg-slate-800")}
+                onClick={() => setViewMode("screenshot")}
+              >
+                Screenshot
+              </button>
+              <button
+                className={"rounded px-3 py-1 text-sm " + (viewMode === "live" ? "bg-cyan-800" : "bg-slate-800")}
+                onClick={() => setViewMode("live")}
+              >
+                Live Stream
+              </button>
+            </div>
+            {viewMode === "live" && deviceId ? (
+              <LiveView deviceId={deviceId} viewerId={viewerId} onBack={() => setViewMode("screenshot")} />
+            ) : shotUrl ? (
               <button type="button" className="w-full" onClick={() => setFullscreen(true)}>
                 <img src={shotUrl} alt="Latest game frame" className="w-full rounded" />
               </button>
             ) : (
               <p>Brak klatki.</p>
             )}
-            <p className="mt-2 text-xs text-slate-400">
-              {shot?.captured_at || "--"} · age {ageLabel(shot?.captured_at)}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <button className="rounded bg-slate-800 px-2 py-1 text-sm" onClick={() => deviceId && refresh(deviceId)}>
-                Odśwież
-              </button>
-              <label className="text-sm">
-                <input type="checkbox" checked={livePreview} onChange={(e) => setLivePreview(e.target.checked)} /> auto
-              </label>
-            </div>
+            {viewMode === "screenshot" && (
+              <>
+                <p className="mt-2 text-xs text-slate-400">
+                  {shot?.captured_at || "--"} · age {ageLabel(shot?.captured_at)}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button className="rounded bg-slate-800 px-2 py-1 text-sm" onClick={() => deviceId && refresh(deviceId)}>
+                    Odśwież
+                  </button>
+                  <label className="text-sm">
+                    <input type="checkbox" checked={livePreview} onChange={(e) => setLivePreview(e.target.checked)} /> auto
+                  </label>
+                </div>
+              </>
+            )}
           </Panel>
           <Panel title="CHARACTER STATUS">
             <p>
