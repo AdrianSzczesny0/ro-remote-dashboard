@@ -15,6 +15,28 @@ function iceFrom(servers: any[]) {
   return list;
 }
 
+function normalizeIce(payload: any): RTCIceCandidateInit | null {
+  if (!payload) return null;
+  const candidate = typeof payload === "string" ? payload : String(payload.candidate || "");
+  if (!candidate) return null;
+  let idx = Number(payload.sdpMLineIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx > 32) idx = 0;
+  const init: RTCIceCandidateInit = {
+    candidate,
+    sdpMid: payload.sdpMid == null || payload.sdpMid === "" ? "0" : String(payload.sdpMid),
+    sdpMLineIndex: idx,
+  };
+  if (payload.usernameFragment) init.usernameFragment = String(payload.usernameFragment);
+  return init;
+}
+
+async function subscribeWithTimeout(channel: any, ms: number) {
+  await Promise.race([
+    channel.subscribe(),
+    new Promise((resolve) => window.setTimeout(resolve, ms)),
+  ]);
+}
+
 export default function LiveView({ deviceId, viewerId, onBack }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -46,19 +68,22 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
         // REST fallback still delivers the message.
       }
     }
-    await supabase.from("stream_signals").insert({
+    const inserted = await supabase.from("stream_signals").insert({
       session_id: sessionId,
       device_id: deviceId,
       sender_role: "viewer",
       kind,
       payload: payload || {},
     });
+    if (inserted.error) {
+      setError("Signaling failed: " + inserted.error.message);
+    }
   }
 
   async function applySignal(message: any) {
     if (!message || message.sessionId !== sessionRef.current || message.role === "viewer") return;
     const pc = pcRef.current;
-    if (!pc) return;
+    if (!pc) throw new Error("Peer connection is not ready.");
     if (message.kind === "offer" && message.payload) {
       await pc.setRemoteDescription(message.payload);
       remoteReady.current = true;
@@ -71,8 +96,10 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
       }
       setStatus("negotiating");
     } else if (message.kind === "ice" && message.payload) {
-      if (!remoteReady.current) pendingIce.current.push(message.payload);
-      else await pc.addIceCandidate(message.payload).catch(() => undefined);
+      const candidate = normalizeIce(message.payload);
+      if (!candidate) return;
+      if (!remoteReady.current) pendingIce.current.push(candidate);
+      else await pc.addIceCandidate(candidate).catch(() => undefined);
     } else if (message.kind === "hangup") {
       setStatus("ended");
       setError("Desktop stopped the stream.");
@@ -81,7 +108,7 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
 
   async function pollSignals() {
     const sessionId = sessionRef.current;
-    if (!sessionId) return;
+    if (!sessionId || !pcRef.current) return;
     const result = await supabase
       .from("stream_signals")
       .select("id,sender_role,kind,payload")
@@ -89,13 +116,17 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
       .eq("sender_role", "producer")
       .order("created_at", { ascending: true })
       .limit(40);
+    if (result.error) {
+      setError("Signaling poll failed: " + result.error.message);
+      return;
+    }
     const rows = result.data || [];
     const ids: number[] = [];
     for (const row of rows) {
       if (seenSignals.current.has(row.id)) continue;
+      await applySignal({ sessionId, role: "producer", kind: row.kind, payload: row.payload });
       seenSignals.current.add(row.id);
       ids.push(row.id);
-      await applySignal({ sessionId, role: "producer", kind: row.kind, payload: row.payload });
     }
     if (ids.length) await supabase.from("stream_signals").delete().in("id", ids);
   }
@@ -141,6 +172,7 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
       // Session cleanup is best-effort; the desktop timeout still stops capture.
     }
     sessionRef.current = "";
+    seenSignals.current = new Set();
     if (channelRef.current) {
       await supabase.removeChannel(channelRef.current);
       channelRef.current = null;
@@ -157,6 +189,7 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
     setStatus("connecting");
     remoteReady.current = false;
     pendingIce.current = [];
+    seenSignals.current = new Set();
     const user = (await supabase.auth.getUser()).data.user;
     if (!user) {
       setError("Login required.");
@@ -196,28 +229,6 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
       }
       await new Promise((resolve) => window.setTimeout(resolve, 400));
     }
-    const channel = supabase.channel("live:" + deviceId, {
-      config: { private: true, broadcast: { self: false } },
-    });
-    channel.on("broadcast", { event: "signal" }, (event) => {
-      applySignal(event.payload || {}).catch((item) => setError(String(item.message || item)));
-    });
-    channel.on(
-      "postgres_changes",
-      { event: "*", schema: "public", table: "stream_sessions", filter: "id=eq." + created.data.id },
-      (event) => {
-        const row: any = event.new || {};
-        if (row.status === "rejected" || row.status === "failed") {
-          setStatus("error");
-          setError(row.error || "Live stream request was rejected.");
-        }
-        if (row.ice_servers) {
-          // ICE servers arrive after the desktop accepts the session.
-        }
-      }
-    );
-    channelRef.current = channel;
-    await channel.subscribe();
     const pc = new RTCPeerConnection({ iceServers: iceFrom(iceServers) });
     pcRef.current = pc;
     pc.addTransceiver("video", { direction: "recvonly" });
@@ -245,6 +256,26 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
       }
     };
     setStatus("waiting-for-offer");
+    const channel = supabase.channel("live:" + deviceId, {
+      config: { private: true, broadcast: { self: false } },
+    });
+    channel.on("broadcast", { event: "signal" }, (event) => {
+      applySignal(event.payload || {}).catch((item) => setError(String(item.message || item)));
+    });
+    channel.on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "stream_sessions", filter: "id=eq." + created.data.id },
+      (event) => {
+        const row: any = event.new || {};
+        if (row.status === "rejected" || row.status === "failed") {
+          setStatus("error");
+          setError(row.error || "Live stream request was rejected.");
+        }
+      }
+    );
+    channelRef.current = channel;
+    await subscribeWithTimeout(channel, 2500);
+    await pollSignals();
   }
 
   useEffect(() => {
@@ -253,9 +284,7 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
     let beat = 0;
     let stats = 0;
     (async () => {
-      await connect();
-      if (cancelled) return;
-      poll = window.setInterval(() => pollSignals().catch(() => undefined), 400);
+      poll = window.setInterval(() => pollSignals().catch((item) => setError(String(item.message || item))), 400);
       beat = window.setInterval(async () => {
         if (!sessionRef.current) return;
         const row = await supabase.from("stream_sessions").select("status,error,ice_servers").eq("id", sessionRef.current).maybeSingle();
@@ -263,15 +292,14 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
           setStatus(row.data.status);
           setError(row.data.error || "Stream ended.");
         }
-        if (row.data?.ice_servers && pcRef.current && pcRef.current.connectionState === "new") {
-          // Recreate only if the desktop supplied TURN after the first connect.
-        }
         await supabase
           .from("stream_sessions")
           .update({ viewer_heartbeat_at: new Date().toISOString(), quality: qualityRef.current, updated_at: new Date().toISOString() })
           .eq("id", sessionRef.current);
       }, 5000);
       stats = window.setInterval(() => readStats().catch(() => undefined), 1000);
+      await connect();
+      if (cancelled) return;
     })();
     const onLeave = () => {
       cleanup("dashboard closed");
@@ -320,6 +348,7 @@ export default function LiveView({ deviceId, viewerId, onBack }: Props) {
         <button
           className="rounded bg-slate-800 px-2 py-1 text-sm"
           onClick={async () => {
+            reconnects.current = 0;
             await cleanup("reconnect");
             await connect();
           }}
