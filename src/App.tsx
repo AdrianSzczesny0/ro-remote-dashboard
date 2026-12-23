@@ -288,8 +288,15 @@ export default function App() {
           <Panel title="SESSION STATISTICS">
             <p>Czas sesji: {Math.round(stats.session_duration_sec || 0)}s</p>
             <p>
-              Kille: {stats.confirmed_kills || 0} · {Number(stats.kills_per_hour || 0).toFixed(1)}/h
+              Kille: {stats.kills_total ?? stats.confirmed_kills ?? 0} · {Number(stats.kills_per_hour || 0).toFixed(1)}/h
             </p>
+            <ul className="mt-2 grid gap-1 text-sm">
+              {Object.entries(stats.kills_by_mob || {}).map(([name, count]) => (
+                <li key={name}>
+                  {name} · {String(count)}
+                </li>
+              ))}
+            </ul>
             <p>
               Karty {stats.cards || 0} · ekwipunek {stats.equipment || 0} · loot {stats.loot_total || 0}
             </p>
@@ -312,7 +319,7 @@ export default function App() {
           <Panel title="GAME CHAT">
             <ul className="grid max-h-48 gap-1 overflow-auto text-sm">
               {chat.slice(0, 12).map((item) => (
-                <li key={item.id}>
+                <li key={item.id} className={/\bcard\b/i.test(String(item.message || "")) ? "font-bold text-yellow-300" : ""}>
                   {item.created_at} · {item.channel} · {item.sender} · {item.message}
                 </li>
               ))}
@@ -324,13 +331,20 @@ export default function App() {
         <Panel title="SESSION STATISTICS">
           <p>Start: {stats.session_start || "--"}</p>
           <p>Czas sesji: {Math.round(stats.session_duration_sec || 0)}s</p>
-          <p>
-            Kille: {stats.confirmed_kills || 0} · {Number(stats.kills_per_hour || 0).toFixed(1)}/h
-          </p>
-          <p>
-            Karty {stats.cards || 0} · ekwipunek {stats.equipment || 0} · loot {stats.loot_total || 0}
-          </p>
-          <p>Wersja: {stats.app_version || "--"}</p>
+            <p>
+              Kille: {stats.kills_total ?? stats.confirmed_kills ?? 0} · {Number(stats.kills_per_hour || 0).toFixed(1)}/h
+            </p>
+            <ul className="mt-2 grid gap-1 text-sm">
+              {Object.entries(stats.kills_by_mob || {}).map(([name, count]) => (
+                <li key={name}>
+                  {name} · {String(count)}
+                </li>
+              ))}
+            </ul>
+            <p>
+              Karty {stats.cards || 0} · ekwipunek {stats.equipment || 0} · loot {stats.loot_total || 0}
+            </p>
+            <p>Wersja: {stats.app_version || "--"}</p>
         </Panel>
       )}
       {page === "loot" && (
@@ -360,7 +374,7 @@ export default function App() {
         <Panel title="GAME CHAT">
           <ul className="grid gap-1 text-sm">
             {chat.map((item) => (
-              <li key={item.id}>
+              <li key={item.id} className={/\bcard\b/i.test(String(item.message || "")) ? "font-bold text-yellow-300" : ""}>
                 {item.created_at} · {item.channel} · {item.sender} · {item.message}
               </li>
             ))}
